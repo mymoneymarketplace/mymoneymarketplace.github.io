@@ -35,11 +35,8 @@ export default {
 
       const leadInfo = parseLeadType(data.referrerPage || '')
 
-      let zapierStatus = 'not fired'
-      let resendStatus = 'not fired'
-      let resendBody = {}
-
-      // Fire Zapier
+      // Fire Zapier. Failures are logged to the Worker console (visible via
+      // `wrangler tail`) but never surfaced in the HTTP response.
       try {
         const zapierRes = await fetch(env.ZAPIER_WEBHOOK_URL, {
           method: 'POST',
@@ -64,12 +61,14 @@ export default {
             timestamp: new Date().toISOString()
           })
         })
-        zapierStatus = zapierRes.status
-      } catch(e) {
-        zapierStatus = 'ERROR: ' + e.message
+        if (!zapierRes.ok) {
+          console.error('zapier webhook returned non-2xx', zapierRes.status)
+        }
+      } catch (e) {
+        console.error('zapier webhook failed:', e.message)
       }
 
-      // Fire Resend
+      // Fire Resend. Same logging pattern — keep the response body internal.
       try {
         const resendRes = await fetch('https://api.resend.com/emails', {
           method: 'POST',
@@ -84,31 +83,23 @@ export default {
             html: getEmailTemplate(leadInfo, data.firstName)
           })
         })
-        resendBody = await resendRes.json()
-        resendStatus = resendRes.status
-      } catch(e) {
-        resendStatus = 'ERROR: ' + e.message
-        resendBody = { message: e.message }
+        if (!resendRes.ok) {
+          const body = await resendRes.text().catch(() => '')
+          console.error('resend returned non-2xx', resendRes.status, body.slice(0, 200))
+        }
+      } catch (e) {
+        console.error('resend send failed:', e.message)
       }
 
       return new Response(
-        JSON.stringify({
-          success: true,
-          debug: {
-            zapier: zapierStatus,
-            resend: resendStatus,
-            resendResponse: resendBody,
-            leadType: leadInfo.leadType,
-            specificNeed: leadInfo.specificNeed,
-            fromEmail: env.FROM_EMAIL
-          }
-        }),
+        JSON.stringify({ success: true }),
         { status: 200, headers: corsHeaders(env) }
       )
 
     } catch (error) {
+      console.error('lead-capture handler error:', error.message)
       return new Response(
-        JSON.stringify({ error: 'Server error', message: error.message }),
+        JSON.stringify({ error: 'Server error' }),
         { status: 500, headers: corsHeaders(env) }
       )
     }
